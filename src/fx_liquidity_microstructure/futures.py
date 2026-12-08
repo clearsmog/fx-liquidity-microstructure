@@ -1,10 +1,9 @@
 """CME euro FX futures (6E) trades: markouts, spread decomposition, price impact, and
 lead-lag against Dukascopy spot.
 
-Data: Databento GLBX.MDP3, schema `tbbo` (every trade with the best bid/offer just
-before it; `side` is the aggressor: B = buyer, A = seller, N = unknown). Quotes for
-markouts come from a separate quote frame (`mbp-1` when fetched) or, failing that,
-from the pre-trade BBOs in the TBBO file itself, which go stale when no one trades.
+Data: QuantConnect (AlgoSeek) 6E ticks, split by `split_qc_ticks` and signed by
+`lee_ready`; `prepare_trades` also reads TBBO-format trades that carry an aggressor
+flag (B = buyer, A = seller, N = unknown), as Databento's GLBX.MDP3 `tbbo` schema does.
 
 Sign convention: sign = +1 for a buyer-initiated trade, -1 for seller-initiated. All
 spread measures are in bps of the pre-trade mid and are from the taker's side:
@@ -15,33 +14,12 @@ spread measures are in bps of the pre-trade mid and are from the taker's side:
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-DATASET = "GLBX.MDP3"
-SYMBOL = "6E.v.0"  # front contract by previous day's volume
 HORIZONS_S = (0.1, 1.0, 5.0, 30.0, 60.0)
-
-
-def fetch(schema: str, start: str, end: str, out: Path, max_usd: float) -> Path | None:
-    """Download one schema for 6E to parquet, refusing if the quoted cost exceeds max_usd."""
-    import databento as db
-
-    client = db.Historical(os.environ["DATABENTO_API_KEY"])
-    args = dict(dataset=DATASET, symbols=SYMBOL, stype_in="continuous", schema=schema, start=start, end=end)
-    cost = client.metadata.get_cost(**args)
-    print(f"{schema} {start}→{end}: quoted cost ${cost:,.2f}")
-    if cost > max_usd:
-        print(f"over the ${max_usd:,.2f} limit; not downloading")
-        return None
-    df = client.timeseries.get_range(**args).to_df()
-    out.parent.mkdir(parents=True, exist_ok=True)
-    df.to_parquet(out)
-    print(f"saved {len(df):,} rows → {out}")
-    return out
 
 
 def prepare_trades(tbbo: pd.DataFrame) -> pd.DataFrame:
@@ -166,20 +144,3 @@ def lead_lag(a: pd.Series, b: pd.Series, freq: str = "1s", max_lag: int = 5) -> 
     return pd.DataFrame(
         {"lag": lag, "corr": df["a"].corr(df["b"].shift(-lag))} for lag in range(-max_lag, max_lag + 1)
     )
-
-
-def main() -> None:
-    import argparse
-
-    ap = argparse.ArgumentParser(description="Fetch 6E data from Databento (cost-checked)")
-    ap.add_argument("--schema", default="tbbo")
-    ap.add_argument("--start", default="2026-09-01")
-    ap.add_argument("--end", default="2026-12-01")
-    ap.add_argument("--max-usd", type=float, default=60.0)
-    ap.add_argument("--data", default="data/futures")
-    a = ap.parse_args()
-    fetch(a.schema, a.start, a.end, Path(a.data) / f"6E_{a.schema}.parquet", a.max_usd)
-
-
-if __name__ == "__main__":
-    main()
