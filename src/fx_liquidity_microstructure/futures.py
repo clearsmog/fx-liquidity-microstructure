@@ -78,6 +78,32 @@ def lee_ready(trades: pd.DataFrame, quotes: pd.DataFrame) -> pd.DataFrame:
     return out[out["sign"] != 0].reset_index(drop=True)
 
 
+def split_qc_ticks(h: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Split a QuantConnect tick history frame (reset_index) into trades and a BBO series.
+
+    Checked on 6E in November 2026: timestamps are exchange time (America/Chicago; the
+    daily maintenance halt shows as 16:00-17:00); trade rows have quantity > 0; quote
+    rows carry one side only (the other price is 0), so each side is carried forward.
+    """
+    h = h.sort_values("time", kind="stable")
+    ts = pd.to_datetime(h["time"]).dt.tz_localize("America/Chicago").dt.tz_convert("UTC")
+    if "suspicious" in h:
+        keep = ~h["suspicious"].astype(bool)
+        h, ts = h[keep], ts[keep]
+    is_trade = h["quantity"] > 0
+    trades = pd.DataFrame({"ts": ts[is_trade], "price": h.loc[is_trade, "lastprice"], "size": h.loc[is_trade, "quantity"]})
+    q = h[~is_trade]
+    quotes = pd.DataFrame(
+        {
+            "ts": ts[~is_trade],
+            "bid": q["bidprice"].where(q["bidprice"] > 0).ffill(),
+            "ask": q["askprice"].where(q["askprice"] > 0).ffill(),
+        }
+    ).dropna()
+    quotes = quotes[quotes["ask"] > quotes["bid"]].drop_duplicates("ts", keep="last")
+    return trades.reset_index(drop=True), quotes.reset_index(drop=True)
+
+
 def quotes_from_tbbo(trades: pd.DataFrame) -> pd.DataFrame:
     return trades[["ts", "mid"]].drop_duplicates("ts", keep="last")
 

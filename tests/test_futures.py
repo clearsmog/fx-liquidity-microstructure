@@ -89,3 +89,20 @@ def test_lee_ready_quote_rule_then_tick_test():
     t = fu.lee_ready(trades, quotes)
     # above mid -> buy; at mid after a down-tick -> sell; below new mid -> sell; at new mid after up-tick -> buy
     assert t["sign"].tolist() == [1, -1, -1, 1]
+
+
+def test_split_qc_ticks_one_sided_quotes_and_chicago_time():
+    h = pd.DataFrame(
+        {
+            "time": pd.to_datetime(["2026-11-16 08:00:00.0", "2026-11-16 08:00:00.1", "2026-11-16 08:00:00.2", "2026-11-16 08:00:00.3"]),
+            "bidprice": [1.1031, 0.0, 0.0, 1.1032],
+            "askprice": [0.0, 1.10325, 0.0, 0.0],
+            "lastprice": [1.1031, 1.10325, 1.10325, 1.1032],
+            "quantity": [0.0, 0.0, 3.0, 0.0],
+        }
+    )
+    trades, quotes = fu.split_qc_ticks(h)
+    assert trades["ts"].iloc[0] == pd.Timestamp("2026-11-16 14:00:00.2", tz="UTC")  # CST = UTC-6
+    assert trades["size"].iloc[0] == 3
+    # first row has no ask yet; then bid carried forward with the new ask, then the bid updates
+    assert quotes[["bid", "ask"]].values.tolist() == [[1.1031, 1.10325], [1.1032, 1.10325]]
