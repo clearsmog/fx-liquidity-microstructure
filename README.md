@@ -3,7 +3,7 @@
 How liquidity on an FX ECN moves through the trading day and around scheduled events, measured on real
 top-of-book quotes. Personal build, built with AI coding agents.
 
-**Data.** Dukascopy SWFX, an FX ECN that aggregates bank liquidity: every best bid/offer update for
+**Data.** CME euro FX futures trades (below) and Dukascopy SWFX, an FX ECN that aggregates bank liquidity: every best bid/offer update for
 EURUSD, GBPUSD, USDJPY and XAUUSD from 1 September to 30 November 2026, 46.0 million quotes. The sizes in
 the feed are resting size at the touch, not traded volume. Raw files are downloaded by script and are not
 in this repository.
@@ -53,20 +53,41 @@ the next day's shortened session.
 
 ![Composite liquidity index](outputs/liquidity_index.png)
 
-## CME euro FX futures (6E): in progress
+## CME euro FX futures (6E): who pays the spread
 
-`futures.py` adds what a quote feed cannot show: who initiated each trade and what happened to the price
-afterwards. It computes markouts from 0.1 to 60 seconds, splits the effective half-spread into realised
-spread and price impact, estimates Kyle's lambda by London hour, and measures lead-lag between futures
-and spot. Trades are signed by the Lee-Ready rule (quote rule, tick test at the mid) when the data carries
-no aggressor flag. `qc/6e_notebook.py` runs it on CME tick data inside the QuantConnect research
-environment and exports summary tables only. Results will be added here; the functions are tested on
-synthetic trades with known answers.
+Quotes show the price of liquidity; trades show who pays it. `futures.py` signs each trade by the
+Lee-Ready rule (quote rule, tick test at the mid), measures markouts from 0.1 to 60 seconds, splits the
+effective half-spread into price impact and the realised spread the passive side keeps, and estimates
+Kyle's lambda by London hour. It ran on CME 6E front-contract ticks in the QuantConnect research
+environment (`qc/6e_notebook.py`; raw ticks stay there): 9 November to 4 December 2026, 733,555 trades,
+3.51 million contracts, 35.7 million quote updates.
+
+| | Value |
+|---|---|
+| Effective half-spread, size-weighted | 0.26 bps (one tick is about 0.45 bps) |
+| Markout after 1 s / 60 s | 0.25 / 0.24 bps |
+| Realised half-spread kept by the passive side after 60 s | 0.02 bps |
+| Same, single-lot trades | 0.07 bps |
+| Same, trades of 2 lots or more | -0.002 to 0.027 bps |
+| Price impact, London 14:00-21:00 | 0.25-0.37 bps per 100 contracts |
+| Price impact, London 00:00-07:00 | 0.59-1.09 bps per 100 contracts |
+
+6. **On the futures book, price impact takes almost the whole spread.** The mid moves half a tick in the
+   trade's direction within 100 milliseconds and stays there, so the passive side keeps about 0.02 of
+   the 0.26 bps it charges. Only single-lot trades leave a margin, about 0.07 bps; from two lots up,
+   the passive side keeps close to nothing.
+7. **Depth follows the same clock as spot.** Net buying of 100 contracts moves the price two to three
+   times as much in Asian hours as in the London afternoon, and the 13:00 hour, when US data are
+   released, has the highest impact of the London day (0.87 bps, R² 0.38).
+
+![6E realised spread by trade size and price impact by hour](outputs/6e/6e_markouts_impact.png)
 
 ## Limitations
 
-- One venue. SWFX spreads are not interbank spreads, and nothing here shows which liquidity provider
-  quoted, which orders were rejected, or who traded.
+- SWFX spreads are not interbank spreads, and neither data set shows which liquidity provider quoted,
+  which orders were rejected, or who traded.
+- 6E trades are signed by inference (Lee-Ready), not by the exchange's aggressor flag, and the 6E
+  window is four weeks.
 - Sizes are resting liquidity at the best price, not volume.
 - Payrolls results rest on three releases.
 - The volatility regression is descriptive: spread and volatility are measured on the same hour.
@@ -77,8 +98,9 @@ synthetic trades with known answers.
 uv sync
 uv run python -m fx_liquidity_microstructure.dukascopy            # ~1 h: the feed allows about 8 parallel requests
 uv run python -m fx_liquidity_microstructure.report               # tables and charts in outputs/
-uv run pytest                                                     # 13 tests
+uv run pytest                                                     # 14 tests
 uv run python qc/build.py                                         # rebuild the QuantConnect notebook cell
+uv run python qc/parse_output.py                                  # tables and chart from the notebook's output
 ```
 
 ## References

@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src/fx_liquidity_microstructure/futures.py"
-KEEP = {"lee_ready", "markouts", "size_bucket", "decomposition", "kyle_lambda", "HORIZONS_S"}
+KEEP = {"split_qc_ticks", "lee_ready", "markouts", "size_bucket", "decomposition", "kyle_lambda", "HORIZONS_S"}
 
 
 def main() -> None:

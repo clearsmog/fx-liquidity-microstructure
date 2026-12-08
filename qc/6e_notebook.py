@@ -25,6 +25,32 @@ def lee_ready(trades: pd.DataFrame, quotes: pd.DataFrame) -> pd.DataFrame:
     return out[out["sign"] != 0].reset_index(drop=True)
 
 
+def split_qc_ticks(h: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Split a QuantConnect tick history frame (reset_index) into trades and a BBO series.
+
+    Checked on 6E in November 2026: timestamps are exchange time (America/Chicago; the
+    daily maintenance halt shows as 16:00-17:00); trade rows have quantity > 0; quote
+    rows carry one side only (the other price is 0), so each side is carried forward.
+    """
+    h = h.sort_values("time", kind="stable")
+    ts = pd.to_datetime(h["time"]).dt.tz_localize("America/Chicago").dt.tz_convert("UTC")
+    if "suspicious" in h:
+        keep = ~h["suspicious"].astype(bool)
+        h, ts = h[keep], ts[keep]
+    is_trade = h["quantity"] > 0
+    trades = pd.DataFrame({"ts": ts[is_trade], "price": h.loc[is_trade, "lastprice"], "size": h.loc[is_trade, "quantity"]})
+    q = h[~is_trade]
+    quotes = pd.DataFrame(
+        {
+            "ts": ts[~is_trade],
+            "bid": q["bidprice"].where(q["bidprice"] > 0).ffill(),
+            "ask": q["askprice"].where(q["askprice"] > 0).ffill(),
+        }
+    ).dropna()
+    quotes = quotes[quotes["ask"] > quotes["bid"]].drop_duplicates("ts", keep="last")
+    return trades.reset_index(drop=True), quotes.reset_index(drop=True)
+
+
 def markouts(trades: pd.DataFrame, quotes: pd.DataFrame, horizons=HORIZONS_S) -> pd.DataFrame:
     """Add effective half-spread, markout_h and realised_h (bps) for each horizon."""
     q = quotes.sort_values("ts")[["ts", "mid"]].rename(columns={"mid": "mid_h"})
@@ -73,18 +99,18 @@ def kyle_lambda(trades: pd.DataFrame, quotes: pd.DataFrame, freq: str = "5min") 
 
 
 # QuantConnect research notebook driver for CME 6E ticks (AlgoSeek, free cloud tier).
-# Paste the whole of qc/6e_notebook.py (built from this file and futures.py) into one
-# cell of a QuantConnect research notebook and run it. Raw ticks stay on QuantConnect;
-# only the summary tables are printed and saved to the Object Store.
-#
-# Edit START/END to the last month the free tier serves (tick history: about 1 month).
+# Save qc/6e_notebook.py (built from this file and futures.py) as fx6e.py in a QuantConnect
+# project, then in its research notebook:
+#     %run fx6e.py
+#     probe(datetime(2026, 11, 16))        # columns and one day's counts
+#     tables = run(datetime(2026, 11, 2), datetime(2026, 11, 28))
+# Raw ticks stay on QuantConnect; only summary tables are printed and written to
+# 6e_results.txt in the project folder. The free tier serves about one month of tick history.
 
 from datetime import datetime, timedelta
 
 import pandas as pd
 from AlgorithmImports import *  # noqa: F403  QuantBook, Futures, Resolution, ... (QuantConnect only)
-
-START, END = datetime(2026, 11, 2), datetime(2026, 11, 28)  # New York notebook time
 
 qb = QuantBook()
 fut = qb.add_future(
@@ -101,52 +127,53 @@ def day_ticks(day):
     h = qb.history(fut.symbol, day, day + timedelta(days=1), Resolution.TICK)
     if h is None or len(h) == 0:
         return None, None
-    h = h.reset_index()
-    tcol = "time" if "time" in h else h.columns[h.columns.str.contains("time")][0]
-    h["ts"] = pd.to_datetime(h[tcol]).dt.tz_localize("America/New_York").dt.tz_convert("UTC")
-    if "suspicious" in h:
-        h = h[~h["suspicious"].astype(bool)]
-    trades = h[(h.get("quantity", 0) > 0) & (h.get("lastprice", 0) > 0)]
-    quotes = h[(h.get("bidprice", 0) > 0) & (h.get("askprice", 0) > 0)]
-    trades = trades.rename(columns={"lastprice": "price", "quantity": "size"})[["ts", "price", "size"]]
-    quotes = quotes.rename(columns={"bidprice": "bid", "askprice": "ask"})[["ts", "bid", "ask"]]
-    return trades, quotes
+    return split_qc_ticks(h.reset_index())
 
 
-print("tick columns check:", qb.history(fut.symbol, START, START + timedelta(hours=2), Resolution.TICK).columns.tolist())
+def probe(day):
+    raw = qb.history(fut.symbol, day, day + timedelta(hours=2), Resolution.TICK)
+    print("columns:", raw.columns.tolist(), "index:", raw.index.names, "rows:", len(raw))
+    print(raw.head(3).to_string())
+    trades, quotes = day_ticks(day)
+    print(day.date(), "trades", len(trades), "quotes", len(quotes))
+    return raw
 
-parts, lam_parts, n_quotes = [], [], 0
-day = START
-while day < END:
-    if day.weekday() != 5:  # no Saturday session
-        trades, quotes = day_ticks(day)
-        if trades is not None and len(trades) and len(quotes):
-            q = quotes.assign(mid=(quotes["bid"] + quotes["ask"]) / 2)
-            signed = lee_ready(trades, quotes)
-            m = markouts(signed, q[q["ask"] > q["bid"]][["ts", "mid"]])
-            m["bucket"] = size_bucket(m["size"])
-            m["ldn_hour"] = m["ts"].dt.tz_convert("Europe/London").dt.hour
-            parts.append(m)
-            lam_parts.append(signed.assign(day=day))
-            n_quotes += len(quotes)
-            print(day.date(), f"trades {len(trades):,} quotes {len(quotes):,}")
-    day += timedelta(days=1)
 
-m = pd.concat(parts, ignore_index=True)
-signed_all = pd.concat(lam_parts, ignore_index=True)
-quotes_mid = m[["ts", "mid"]]
+def run(start, end):
+    """start/end in New York notebook time; Saturdays skipped."""
+    parts, lam_parts, n_quotes = [], [], 0
+    day = start
+    while day < end:
+        if day.weekday() != 5:
+            trades, quotes = day_ticks(day)
+            if trades is not None and len(trades) and len(quotes):
+                q = quotes.assign(mid=(quotes["bid"] + quotes["ask"]) / 2)
+                signed = lee_ready(trades, quotes)
+                m = markouts(signed, q[["ts", "mid"]])
+                m["bucket"] = size_bucket(m["size"])
+                m["ldn_hour"] = m["ts"].dt.tz_convert("Europe/London").dt.hour
+                parts.append(m)
+                lam_parts.append(signed)
+                n_quotes += len(quotes)
+                print(day.date(), f"trades {len(trades):,} quotes {len(quotes):,}")
+        day += timedelta(days=1)
 
-tables = {
-    "6e_by_size.csv": decomposition(m, "bucket"),
-    "6e_by_hour.csv": decomposition(m, "ldn_hour"),
-    "6e_markout_curve.csv": decomposition(m.assign(all="all"), "all"),
-    "6e_kyle_lambda.csv": kyle_lambda(signed_all, quotes_mid),
-    "6e_meta.csv": pd.DataFrame(
-        [{"start": START.date(), "end": END.date(), "trades": len(m), "contracts": int(m["size"].sum()),
-          "quotes": n_quotes, "signing": "Lee-Ready (quote rule, tick test at mid)"}]
-    ),
-}
-for name, df in tables.items():
-    text = df.to_csv(index=False)
-    qb.object_store.save(name, text)
-    print(f"\n### {name}\n{text}")
+    m = pd.concat(parts, ignore_index=True)
+    signed_all = pd.concat(lam_parts, ignore_index=True)
+    tables = {
+        "6e_by_size.csv": decomposition(m, "bucket"),
+        "6e_by_hour.csv": decomposition(m, "ldn_hour"),
+        "6e_markout_curve.csv": decomposition(m.assign(all="all"), "all"),
+        "6e_kyle_lambda.csv": kyle_lambda(signed_all, m[["ts", "mid"]]),
+        "6e_meta.csv": pd.DataFrame(
+            [{"start": start.date(), "end": end.date(), "trades": len(m), "contracts": int(m["size"].sum()),
+              "quotes": n_quotes, "signing": "Lee-Ready (quote rule, tick test at mid)"}]
+        ),
+    }
+    # The free tier can't write to the Object Store; a file in the project folder syncs
+    # to the editor, where it can be copied out.
+    text = "".join(f"### {name}\n{df.to_csv(index=False)}\n" for name, df in tables.items())
+    with open("6e_results.txt", "w") as f:
+        f.write(text)
+    print(text)
+    return tables
