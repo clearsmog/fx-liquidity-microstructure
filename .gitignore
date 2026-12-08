@@ -1,0 +1,13 @@
+
+__pycache__/
+.venv
+*.egg-info
+*.py[oc]
+# Python-generated files
+# Virtual environments
+build/
+data_download.log
+data/
+dist/
+outputs/*.csv
+wheels/
