@@ -59,6 +59,25 @@ def prepare_trades(tbbo: pd.DataFrame) -> pd.DataFrame:
     ).sort_values("ts", ignore_index=True)
 
 
+def lee_ready(trades: pd.DataFrame, quotes: pd.DataFrame) -> pd.DataFrame:
+    """Sign trades that carry no aggressor flag (QuantConnect/AlgoSeek ticks).
+
+    trades: ts, price, size. quotes: ts, bid, ask. Each trade takes the last quote
+    strictly before it; above the mid is a buy, below a sell, at the mid the tick
+    test (sign of the last price change). Returns the prepare_trades layout.
+    """
+    q = quotes.sort_values("ts")
+    q = q[q["ask"] > q["bid"]].assign(mid=lambda d: (d["bid"] + d["ask"]) / 2)[["ts", "mid"]]
+    t = trades.sort_values("ts", ignore_index=True)
+    t = pd.merge_asof(t, q, on="ts", direction="backward", allow_exact_matches=False).dropna(subset=["mid"])
+    tick = np.sign(t["price"].diff()).replace(0, np.nan).ffill().fillna(0)
+    diff = t["price"] - t["mid"]
+    at_mid = np.isclose(diff, 0, rtol=0, atol=1e-9)  # mids of two ticks land between them in float
+    sign = np.where(at_mid, tick, np.sign(diff))
+    out = t.assign(sign=sign.astype(int))[["ts", "price", "size", "sign", "mid"]]
+    return out[out["sign"] != 0].reset_index(drop=True)
+
+
 def quotes_from_tbbo(trades: pd.DataFrame) -> pd.DataFrame:
     return trades[["ts", "mid"]].drop_duplicates("ts", keep="last")
 

@@ -1,7 +1,7 @@
 [project]
 name = "fx-liquidity-microstructure"
 version = "0.1.0"
-description = "Add your description here"
+description = "FX liquidity microstructure on real ECN quotes and CME futures trades (personal build)"
 readme = "README.md"
 authors = [
     { name = "clearsmog", email = "zqkntu@gmail.com" }

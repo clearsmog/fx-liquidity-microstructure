@@ -145,11 +145,16 @@ def event_study(
     return out
 
 
-def vol_spread_fit(h: pd.DataFrame) -> pd.DataFrame:
+def vol_spread_fit(h: pd.DataFrame, hours: tuple[int, int] | None = (7, 20)) -> pd.DataFrame:
     """Per pair: log time-weighted spread on log realised vol with London-hour fixed
-    effects. Returns the elasticity, R² with and without vol, and n."""
+    effects, over London hours `hours` (default 07-20, which leaves out the 22:00
+    rollover so it doesn't dominate the fit). Returns the elasticity, R² with and
+    without vol, the correlation of log quote updates with log vol, and n."""
     rows = []
-    for pair, g in add_clock(h).dropna(subset=["rv_bps", "tw_spread_bps"]).groupby("pair"):
+    c = add_clock(h).dropna(subset=["rv_bps", "tw_spread_bps"])
+    if hours is not None:
+        c = c[c["ldn_hour"].between(*hours)]
+    for pair, g in c.groupby("pair"):
         g = g[(g["rv_bps"] > 0) & (g["tw_spread_bps"] > 0)]
         y = np.log(g["tw_spread_bps"].to_numpy())
         fe = pd.get_dummies(g["ldn_hour"], drop_first=False).to_numpy(dtype=float)
@@ -158,7 +163,11 @@ def vol_spread_fit(h: pd.DataFrame) -> pd.DataFrame:
         base, *_ = np.linalg.lstsq(fe, y, rcond=None)
         r2 = 1 - np.sum((y - x @ beta) ** 2) / np.sum((y - y.mean()) ** 2)
         r2_fe = 1 - np.sum((y - fe @ base) ** 2) / np.sum((y - y.mean()) ** 2)
-        rows.append({"pair": pair, "elasticity": beta[0], "r2": r2, "r2_hour_only": r2_fe, "n": len(g)})
+        corr_updates = np.corrcoef(np.log(g["updates"]), np.log(g["rv_bps"]))[0, 1]
+        rows.append(
+            {"pair": pair, "elasticity": beta[0], "r2": r2, "r2_hour_only": r2_fe,
+             "corr_updates_rv": corr_updates, "n": len(g)}
+        )
     return pd.DataFrame(rows)
 
 

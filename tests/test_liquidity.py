@@ -80,7 +80,7 @@ def test_vol_spread_fit_recovers_elasticity():
     h = pd.DataFrame(
         {"pair": "EURUSD", "hour": hours, "tw_spread_bps": spread, "rv_bps": rv, "updates": 100}
     )
-    fit = lq.vol_spread_fit(h)
+    fit = lq.vol_spread_fit(h, hours=None)
     assert fit["elasticity"].iloc[0] == pytest.approx(0.4, abs=0.02)
     assert fit["r2"].iloc[0] > fit["r2_hour_only"].iloc[0]
 

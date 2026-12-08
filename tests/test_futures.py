@@ -77,3 +77,15 @@ def test_lead_lag_finds_known_lag():
     b = a.shift(2).bfill()  # b copies a two seconds later
     ll = fu.lead_lag(a, b)
     assert ll.loc[ll["corr"].idxmax(), "lag"] == 2
+
+
+def test_lee_ready_quote_rule_then_tick_test():
+    t0 = pd.Timestamp("2026-11-16 14:00", tz="UTC")
+    s = lambda x: t0 + pd.Timedelta(seconds=x)
+    quotes = pd.DataFrame({"ts": [s(0), s(2)], "bid": [1.1600, 1.1601], "ask": [1.1602, 1.1603]})
+    trades = pd.DataFrame(
+        {"ts": [s(1), s(1.5), s(3), s(4)], "price": [1.1602, 1.1601, 1.1601, 1.1602], "size": [1, 2, 1, 3]}
+    )
+    t = fu.lee_ready(trades, quotes)
+    # above mid -> buy; at mid after a down-tick -> sell; below new mid -> sell; at new mid after up-tick -> buy
+    assert t["sign"].tolist() == [1, -1, -1, 1]

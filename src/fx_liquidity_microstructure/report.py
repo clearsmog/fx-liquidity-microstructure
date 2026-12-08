@@ -67,9 +67,13 @@ def run(ticks: Path, out: Path, start: date, end: date) -> dict[str, pd.DataFram
     axes = axes[0]
     for ax, p in zip(axes, pairs):
         g = profile[profile.pair == p]
-        ax.plot(g.ldn_hour, g.tw_spread_bps, color=COLOURS[p], linewidth=2)
+        core = g[g.ldn_hour <= 20]
+        ax.plot(core.ldn_hour, core.tw_spread_bps, color=COLOURS[p], linewidth=2)
+        peak = g[g.ldn_hour == 22].tw_spread_bps.iloc[0]
+        ax.text(0.98, 0.95, f"22:00 rollover: {peak:.2f}", transform=ax.transAxes, ha="right", va="top",
+                fontsize=8, color=MUTED)
         _style(ax, f"{p}: median spread (bps)")
-        ax.set_xticks([0, 6, 12, 18, 23])
+        ax.set_xticks([0, 4, 8, 12, 16, 20])
         ax.set_xlabel("London hour", fontsize=8, color=MUTED)
     fig.tight_layout()
     fig.savefig(out / "spread_by_hour.png", dpi=160)
@@ -85,7 +89,8 @@ def run(ticks: Path, out: Path, start: date, end: date) -> dict[str, pd.DataFram
             base = g[g.minute.between(-30, -20)].tw_spread_bps.median()
             ax.plot(g.minute, g.tw_spread_bps / base, color=COLOURS[p], linewidth=2)
             ax.axvline(0, color=MUTED, linewidth=0.8, linestyle=":")
-            _style(ax, f"{p} · {names[k]}")
+            note = " (shut 17-18 NY)" if (p == "XAUUSD" and k == "ny_rollover") else ""
+            _style(ax, f"{p} · {names[k]}{note}")
             if i == len(events) - 1:
                 ax.set_xlabel("minutes from event", fontsize=8, color=MUTED)
             if j == 0:
@@ -95,9 +100,13 @@ def run(ticks: Path, out: Path, start: date, end: date) -> dict[str, pd.DataFram
     plt.close(fig)
 
     # 3. Composite liquidity index, daily median of hourly values
-    daily = index.set_index(pd.to_datetime(index["hour"], utc=True))["composite"].resample("D").median().dropna()
+    # London trading days: grouping by UTC date would leave Monday's 00:00 London open
+    # (Sunday 23:00 UTC in summer) as a one-hour "day" of its own
+    ldn_day = pd.to_datetime(index["hour"], utc=True).dt.tz_convert(lq.LONDON).dt.tz_localize(None).dt.normalize()
+    daily = index.groupby(ldn_day)["composite"].median()
+    daily.to_csv(out / "liquidity_index_daily.csv")
     fig, ax = plt.subplots(figsize=(9, 2.8))
-    ax.plot(daily.index, daily.values, color=COLOURS["EURUSD"], linewidth=2)
+    ax.plot(daily.index, daily.values, color=COLOURS["EURUSD"], linewidth=2, marker="o", markersize=3)
     ax.axhline(100, color=MUTED, linewidth=0.8, linestyle=":")
     _style(ax, "Composite spread index, daily median (100 = typical for the hour; higher = wider)")
     fig.tight_layout()

@@ -9,5 +9,5 @@ build/
 data_download.log
 data/
 dist/
-outputs/*.csv
+outputs/hourly.csv
 wheels/
